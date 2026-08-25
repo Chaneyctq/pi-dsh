@@ -1,0 +1,103 @@
+diff --git a/dist/agent-loop.js b/dist/agent-loop.js
+index 5b5da787a637df62dfd944f92a45fc9cb945eac3..4ba8719d436034bbefe412b679e842a00f2e718f 100644
+--- a/dist/agent-loop.js
++++ b/dist/agent-loop.js
+@@ -118,9 +118,16 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+                 // A "length" stop means the output was cut off by the token limit, so
+                 // every tool call in the message may carry truncated arguments. Fail
+                 // them all instead of executing potentially borked calls.
+-                const executedToolBatch = message.stopReason === "length"
+-                    ? await failToolCallsFromTruncatedMessage(toolCalls, emit)
+-                    : await executeToolCalls(currentContext, message, config, signal, emit);
++                const executedToolBatch = config.executeToolBatch
++                    ? await config.executeToolBatch({
++                        assistantMessage: message,
++                        toolCalls,
++                        context: currentContext,
++                        signal,
++                    })
++                    : message.stopReason === "length"
++                        ? await failToolCallsFromTruncatedMessage(toolCalls, emit)
++                        : await executeToolCalls(currentContext, message, config, signal, emit);
+                 toolResults.push(...executedToolBatch.messages);
+                 hasMoreToolCalls = !executedToolBatch.terminate;
+                 for (const result of toolResults) {
+@@ -135,6 +142,15 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+                 context: currentContext,
+                 newMessages,
+             };
++            if (await config.shouldStopAfterTurn?.({
++                message,
++                toolResults,
++                context: currentContext,
++                newMessages,
++            })) {
++                await emit({ type: "agent_end", messages: newMessages });
++                return;
++            }
+             const nextTurnSnapshot = await config.prepareNextTurn?.(nextTurnContext);
+             if (nextTurnSnapshot) {
+                 currentContext = nextTurnSnapshot.context ?? currentContext;
+@@ -148,16 +164,10 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+                             : nextTurnSnapshot.thinkingLevel,
+                 };
+             }
+-            if (await config.shouldStopAfterTurn?.({
+-                message,
+-                toolResults,
+-                context: currentContext,
+-                newMessages,
+-            })) {
+-                await emit({ type: "agent_end", messages: newMessages });
+-                return;
+-            }
+             pendingMessages = (await config.getSteeringMessages?.()) || [];
++            if (pendingMessages.length === 0 && await config.shouldContinueAfterTurn?.(nextTurnContext)) {
++                pendingMessages = [{ role: "user", content: [], timestamp: Date.now() }];
++            }
+         }
+         // Agent would stop here. Check for follow-up messages.
+         const followUpMessages = (await config.getFollowUpMessages?.()) || [];
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index 38009ade487645493c0738dbce9d53fc74f589c6..3de59e54c9085c99d2d2d8adc464eb153a843e35 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -114,6 +114,24 @@ export interface AgentLoopTurnUpdate {
+ }
+ export interface PrepareNextTurnContext extends ShouldStopAfterTurnContext {
+ }
++/** Result returned by a host-owned whole tool-batch executor. */
++export interface ExternalToolBatchResult {
++    /** Pi-compatible result messages in assistant source order. */
++    messages: ToolResultMessage[];
++    /** Whether the host wants Pi to suppress the automatic next model request. */
++    terminate: boolean;
++}
++/** Context passed to a host-owned whole tool-batch executor. */
++export interface ExternalToolBatchContext {
++    /** Assistant message containing the requested calls. */
++    assistantMessage: AssistantMessage;
++    /** Requested calls in assistant source order. */
++    toolCalls: AgentToolCall[];
++    /** Current private Pi context. */
++    context: AgentContext;
++    /** Active run cancellation signal. */
++    signal?: AbortSignal;
++}
+ export interface AgentLoopConfig extends SimpleStreamOptions {
+     model: Model<any>;
+     /**
+@@ -214,6 +232,13 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
+      * Contract: must not throw or reject. Return [] when no follow-up messages are available.
+      */
+     getFollowUpMessages?: () => Promise<AgentMessage[]>;
++    /**
++     * Replace Pi's complete tool lookup, validation, scheduling, execution, and
++     * result construction for one assistant tool-call batch.
++     */
++    executeToolBatch?: (context: ExternalToolBatchContext) => Promise<ExternalToolBatchResult>;
++    /** Continue with another provider request without adding model-visible content. */
++    shouldContinueAfterTurn?: (context: PrepareNextTurnContext) => Promise<boolean>;
+     /**
+      * Tool execution mode.
+      * - "sequential": execute tool calls one by one

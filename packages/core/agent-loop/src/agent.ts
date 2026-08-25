@@ -16,7 +16,7 @@ import type {
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
 import { Inbox, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
-import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall, StreamChunk } from '@deepseek-ai/dsh-llm'
 import {
   BlockAssembler,
   LlmError,
@@ -33,6 +33,7 @@ import { joinContextSections, renderContextSections, renderPrompt } from '@deeps
 import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import type { Context } from '@deepseek-ai/cordis'
 import { RuntimeContextProjection } from './runtime-context.ts'
+import { runPiControl, toPiToolResult, type PiAssistantAttempt } from './pi-bridge.ts'
 import { executeToolCalls } from './tool-calls.ts'
 
 type Phase =
@@ -65,6 +66,8 @@ export class ReactLoopAgent implements Agent {
   readonly inbox: Inbox
   private phase: Phase
   private activityDone: Promise<void> = Promise.resolve()
+  private stepBoundaryClosed = false
+  private readonly contextsAfterAbort: UserMessage[] = []
 
   /** The agent-scoped registration boundary; the lifecycle owner unwinds it after the driver exits. */
   readonly scope: Scope
@@ -216,6 +219,9 @@ export class ReactLoopAgent implements Agent {
       /* v8 ignore next -- kick owns a running phase until this driver boundary */
       if (this.phase.kind === 'running') {
         const { turn, wakeRequested } = this.phase
+        if (this.contextsAfterAbort.length > 0) {
+          this.inbox.splice('next-step', Infinity, 0, this.contextsAfterAbort.splice(0))
+        }
         this.setPhase({ kind: 'idle', lastTurn: turn })
         if (wakeRequested && this.inbox.hasPending) this.wakeDriver()
       }
@@ -289,7 +295,8 @@ export class ReactLoopAgent implements Agent {
           // downgrade the turn outcome.
           if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
         } finally {
-          this.session.append('step/end', { turn, step })
+          if (!this.stepBoundaryClosed) this.session.append('step/end', { turn, step })
+          this.stepBoundaryClosed = false
         }
         signal.throwIfAborted()
         if (turnEnds && this.inbox.nextStep.length === 0) {
@@ -329,94 +336,170 @@ export class ReactLoopAgent implements Agent {
     return true
   }
 
+  /** Run one Pi-controlled DSH step and return its automatic continuation decision. */
   private async step(assembly: PromptAssembly): Promise<StepEndReason | null> {
     /* v8 ignore next -- private callers establish the running phase before executing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": step outside running phase`)
-    const { turn, step, abort: { signal } } = this.phase
-    signal.throwIfAborted()
+    const phase = this.phase
+    const { turn, abort: { signal } } = phase
     const system = renderPrompt(assembly)
+    let preparedAssembly = assembly
+    let activeStep = phase.step
+    let concluded = false
+    let needsAutomaticStep = false
+    let stickyMaxTokens = false
 
-    while (true) {
-      const { request, preparedCall } = await this.buildRequest(
-        turn, step, assembly.tools, system, this.session.deriveMessages(), signal,
-      )
-      const assembler = new BlockAssembler()
-      const chunkSeqs: number[] = []
-      try {
-        const stream = preparedCall?.stream(request) ?? this.loopCtx.llm.stream(request)
-        signal.throwIfAborted()
-        for await (const chunk of stream) {
-          signal.throwIfAborted()
-          chunkSeqs.push(this.session.append('assistant/chunk', { turn, step, chunk }).seq)
-          assembler.push(chunk)
-        }
-        signal.throwIfAborted()
-      } catch (error: unknown) {
-        if (signal.aborted) {
-          const content = assembler.interruptedBlocks()
-          if (content.length > 0) {
-            this.session.append('assistant/message', {
-              turn,
-              step,
-              message: createAssistantMessage({
-                content,
-                source: { provider: request.provider, model: request.model },
-              }),
-              interrupted: true,
-              ...assembler.usage === undefined ? {} : { usage: assembler.usage },
-            }, { surfaceOp: 'append', sourceEventSeqs: chunkSeqs })
-          }
-        }
-        throw error
+    const startNextStep = async (): Promise<void> => {
+      const step = phase.step + 1
+      needsAutomaticStep = false
+      phase.wakeRequested = false
+      if (!this.stepBoundaryClosed) this.session.append('step/end', { turn, step: phase.step })
+      this.stepBoundaryClosed = false
+      const decision = await this.preStep('next-step', { turn, step })
+      if (decision.kind === 'reject') {
+        concluded = true
+        return
       }
-      const finish = assembler.finish
-      if (finish.kind === 'error' || finish.kind === 'aborted') {
-        const action = await this.dispatch.waterfall(
-          'agent/request-error', {
-            turn,
-            step,
-            provider: request.provider,
-            failure: finish.failure,
-            retryPolicy: preparedCall?.retryPolicy,
-            signal,
-          },
-          () => Promise.resolve<RequestErrorAction>(undefined),
-        )
-        signal.throwIfAborted()
-        if (action?.kind !== 'retry') {
-          throw new LlmError(finish.failure.message, finish.failure.code, finish.failure)
-        }
-        continue
+      this.session.append('step/start', { turn, step })
+      phase.step = step
+      activeStep = step
+      for (const message of decision.messages) {
+        this.session.append('user/message', message, { surfaceOp: 'append' })
       }
-
-      const message = createAssistantMessage({
-        content: assembler.blocks(),
-        source: {
-          provider: request.provider,
-          model: request.model,
-          ...assembler.replayState !== undefined ? { replayState: assembler.replayState } : {},
-        },
-      })
-      this.session.append(
-        'assistant/message',
-        {
-          turn,
-          step,
-          message,
-          ...assembler.usage === undefined ? {} : { usage: assembler.usage },
-        },
-        { surfaceOp: 'append', sourceEventSeqs: chunkSeqs },
-      )
-      if (finish.kind === 'max-tokens') return { kind: 'max-tokens' }
-
-      const toolCalls = message.content.filter(block => block.type === 'tool-call')
-      if (toolCalls.length === 0) return { kind: 'completed' }
-      const { concluded } = await executeToolCalls(
-        this.loopCtx, turn, step, toolCalls, signal,
-        context => this.inbox.splice('next-step', this.inbox.nextStep.length, 0, [context]),
-      )
-      return concluded ? { kind: 'completed' } : null
+      preparedAssembly = decision.assembly
     }
+
+    const assistant = async (): Promise<PiAssistantAttempt> => {
+      while (true) {
+        const { request, preparedCall } = await this.buildRequest(
+          turn,
+          activeStep,
+          preparedAssembly.tools,
+          renderPrompt(preparedAssembly),
+          this.session.deriveMessages(),
+          signal,
+        )
+        const assembler = new BlockAssembler()
+        const chunkSeqs: number[] = []
+        const chunks = (async function* (agent: ReactLoopAgent): AsyncGenerator<StreamChunk> {
+          try {
+            const stream = preparedCall?.stream(request) ?? agent.loopCtx.llm.stream(request)
+            signal.throwIfAborted()
+            for await (const chunk of stream) {
+              signal.throwIfAborted()
+              chunkSeqs.push(agent.session.append('assistant/chunk', { turn, step: activeStep, chunk }).seq)
+              assembler.push(chunk)
+              yield chunk
+            }
+            signal.throwIfAborted()
+          } catch (error: unknown) {
+            if (signal.aborted) {
+              const content = assembler.interruptedBlocks()
+              if (content.length > 0) {
+                agent.session.append('assistant/message', {
+                  turn,
+                  step: activeStep,
+                  message: createAssistantMessage({
+                    content,
+                    source: { provider: request.provider, model: request.model },
+                  }),
+                  interrupted: true,
+                  ...assembler.usage === undefined ? {} : { usage: assembler.usage },
+                }, { surfaceOp: 'append', sourceEventSeqs: chunkSeqs })
+              }
+            }
+            throw error
+          }
+          const finish = assembler.finish
+          if (finish.kind === 'error' || finish.kind === 'aborted') {
+            const action = await agent.dispatch.waterfall(
+              'agent/request-error', {
+                turn,
+                step: activeStep,
+                provider: request.provider,
+                failure: finish.failure,
+                retryPolicy: preparedCall?.retryPolicy,
+                signal,
+              },
+              () => Promise.resolve<RequestErrorAction>(undefined),
+            )
+            signal.throwIfAborted()
+            if (action?.kind === 'retry') {
+              yield { type: 'finish', reason: { kind: 'error', failure: { message: 'DSH request retry', code: 'DSH_RETRY' } } }
+              return
+            }
+            throw new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+          }
+          stickyMaxTokens ||= finish.kind === 'max-tokens'
+          const message = createAssistantMessage({
+            content: assembler.blocks(),
+            source: {
+              provider: request.provider,
+              model: request.model,
+              ...assembler.replayState !== undefined ? { replayState: assembler.replayState } : {},
+            },
+          })
+          agent.session.append('assistant/message', {
+            turn,
+            step: activeStep,
+            message,
+            ...assembler.usage === undefined ? {} : { usage: assembler.usage },
+          }, { surfaceOp: 'append', sourceEventSeqs: chunkSeqs })
+        })(this)
+        return { chunks, provider: request.provider, model: request.model, retry: assistant }
+      }
+    }
+
+    const result = await runPiControl(
+      system,
+      this.session.deriveMessages(),
+      assembly.tools,
+      signal,
+      {
+        assistant,
+        onStepStart: startNextStep,
+        needsNextStep: () => needsAutomaticStep || this.inbox.nextStep.length > 0,
+        onStepDecision: async () => {
+          if (this.inbox.nextStep.length === 0 && !needsAutomaticStep) {
+            this.session.append('step/end', { turn, step: phase.step })
+            this.stepBoundaryClosed = true
+            await this.dispatch.serial('agent/turn-stopping', { turn, signal })
+          }
+        },
+        hasSteering: () => !concluded && this.inbox.nextStep.length > 0,
+        tools: async ({ calls, signal: toolSignal }) => {
+          if (stickyMaxTokens) return { messages: [], terminate: true }
+          const acceptedContexts: UserMessage[] = []
+          const batch = await executeToolCalls(
+            this.loopCtx,
+            turn,
+            activeStep,
+            [...calls],
+            toolSignal,
+            (context) => {
+              acceptedContexts.push(context)
+              this.inbox.splice('next-step', this.inbox.nextStep.length, 0, [context])
+            },
+          )
+          if (batch.aborted && acceptedContexts.length > 0) {
+            this.contextsAfterAbort.push(...acceptedContexts)
+          }
+          concluded ||= batch.concluded
+          needsAutomaticStep = !batch.concluded
+          return {
+            messages: batch.calls.map(({ block, result: outcome }) =>
+              toPiToolResult(block, outcome.content, outcome.isError)),
+            terminate: batch.concluded && this.inbox.nextStep.length === 0,
+          }
+        },
+      },
+    )
+    // Pi closes every internal assistant/tool cycle. The outer DSH turn owns the
+    // current step's final close; later internal steps were closed when the next opened.
+    if (result.steps === 0) throw new Error(`agent "${this.id}": Pi completed without an assistant step`)
+    return stickyMaxTokens || result.reason.kind === 'max-tokens'
+      ? { kind: 'max-tokens' }
+      : { kind: 'completed' }
   }
 
   /**

@@ -33,8 +33,16 @@ interface Slot {
 interface GroupOutcome {
   consumed: number
   aborted: boolean
+  /** Committed calls in assistant source order. */
+  calls: CommittedToolCall[]
   /** Whether any committed result carried {@link ToolExecutionResult.concludesTurn}. */
   concluded: boolean
+}
+
+/** One DSH-authoritative tool outcome exposed to the private Pi continuation bridge. */
+export interface CommittedToolCall {
+  readonly block: ToolCallBlock
+  readonly result: ToolExecutionResult
 }
 
 /**
@@ -63,7 +71,7 @@ export async function executeToolCalls(
   toolCalls: ToolCallBlock[],
   signal: AbortSignal,
   acceptContext: (context: UserMessage) => void,
-): Promise<{ concluded: boolean }> {
+): Promise<{ calls: CommittedToolCall[]; concluded: boolean; aborted: boolean }> {
   const agent = ctx.agents.requireInitiator()
   const { session } = agent
 
@@ -81,6 +89,7 @@ export async function executeToolCalls(
 
   let next = 0
   let concluded = false
+  const calls: CommittedToolCall[] = []
   while (next < planned.length) {
     // Commit before classifying again so registry changes affect unstarted calls.
     // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded by the loop condition
@@ -91,13 +100,16 @@ export async function executeToolCalls(
       ctx, turn, step, group, mode, signal, acceptContext,
     )
     next += outcome.consumed
+    calls.push(...outcome.calls)
     concluded ||= outcome.concluded
     if (outcome.aborted) {
-      for (const call of planned.slice(next)) appendSkippedToolCall(session, turn, step, call.block)
-      return { concluded }
+      for (const call of planned.slice(next)) {
+        calls.push(appendSkippedToolCall(session, turn, step, call.block))
+      }
+      return { calls, concluded, aborted: true }
     }
   }
-  return { concluded }
+  return { calls, concluded, aborted: false }
 }
 
 /** Parse model arguments, preserving invalid JSON as text and mapping empty input to `{}`. */
@@ -138,6 +150,7 @@ async function runGroup(
   let aborted: boolean = signal.aborted
   let concluded = false
   let schedulerFailure: { error: unknown } | undefined
+  const calls: CommittedToolCall[] = []
   const throwSchedulerFailure = (): void => {
     if (schedulerFailure !== undefined) throw schedulerFailure.error
   }
@@ -147,12 +160,14 @@ async function runGroup(
     while (committed < group.length) {
       const slot = slots[committed]
       if (slot === undefined) break
-      const call = group[committed]
+      // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded by committed < group.length
+      const call = group[committed]!
       const result = slot.needsPost
         ? await ctx.tools[TOOL_RUNTIME_SCHEDULER].finalize(slot.exec, slot.result)
         : ctx.tools[TOOL_RUNTIME_SCHEDULER].finish(slot.exec, slot.result)
-      // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded index
-      appendToolResult(session, turn, step, call!.block, result, callSeqs[committed]!)
+      // oxlint-disable-next-line typescript/no-non-null-assertion -- every group call records its seq before scheduling
+      appendToolResult(session, turn, step, call.block, result, callSeqs[committed]!)
+      calls.push({ block: call.block, result })
       for (const context of result.additionalContexts ?? []) acceptContext(context)
       concluded ||= result.concludesTurn === true
       committed++
@@ -237,25 +252,27 @@ async function runGroup(
   if (aborted) {
     // Started calls and accepted context settle first; every remaining model
     // call then receives an ordered synthetic result before the turn aborts.
-    for (const call of group.slice(started)) appendSkippedToolCall(session, turn, step, call.block)
-    return { consumed: group.length, aborted: true, concluded }
+    for (const call of group.slice(started)) calls.push(appendSkippedToolCall(session, turn, step, call.block))
+    return { consumed: group.length, aborted: true, calls, concluded }
   }
   /* v8 ignore next -- unreachable: a non-aborted group commits every started call */
   if (committed !== started) throw new Error('tool-call scheduler: uncommitted settled calls')
-  return { consumed: started, aborted: false, concluded }
+  return { consumed: started, aborted: false, calls, concluded }
 }
 
 /** Append the durable call/result pair for a model call skipped after cancellation. */
-function appendSkippedToolCall(session: Session, turn: number, step: number, block: ToolCallBlock): void {
+function appendSkippedToolCall(session: Session, turn: number, step: number, block: ToolCallBlock): CommittedToolCall {
   const callSeq = appendToolCall(session, turn, step, block)
-  appendToolResult(session, turn, step, block, {
+  const result: ToolExecutionResult = {
     content: [{ type: 'text', text: 'Error: tool call aborted before dispatch' }],
     isError: true,
     error: {
       message: 'tool call aborted before dispatch',
       info: { name: 'AbortError', code: TOOL_ABORTED_BEFORE_DISPATCH },
     },
-  }, callSeq)
+  }
+  appendToolResult(session, turn, step, block, result, callSeq)
+  return { block, result }
 }
 
 /** Append a started call and return the event seq that its result must cite. */

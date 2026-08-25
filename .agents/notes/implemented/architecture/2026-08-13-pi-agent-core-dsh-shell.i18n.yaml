@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-13-pi-agent-core-dsh-shell.md
+2026-08-13-pi-agent-core-dsh-shell.md: 2ed69dcd0fd414268b275918cd60efe61990acb5
+2026-08-13-pi-agent-core-dsh-shell.zh.md: 533617eb4fb283ef1f56128d66c5153842b48783
