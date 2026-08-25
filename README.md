@@ -23,7 +23,7 @@ git clone https://github.com/Chaneyctq/pi-dsh.git
 cd pi-dsh
 pnpm install
 pnpm run build
-DSH_HOME=/tmp/pi-dsh pnpm dsh web --port 43121 --no-open
+DSH_HOME=/tmp/dsh-pi-core pnpm dsh web --port 43121 --no-open
 ```
 
 Open <http://127.0.0.1:43121>. `pnpm run build` prepares the host, frontend, and client-plugin artifacts; `pnpm dsh web` serves those artifacts without rebuilding.
@@ -33,7 +33,7 @@ Open <http://127.0.0.1:43121>. `pnpm run build` prepares the host, frontend, and
 Use a separate `DSH_HOME` and port when DeepSeek Harness Desktop is already running on `43120`:
 
 ```sh
-DSH_HOME=/tmp/pi-dsh pnpm dsh web --port 43121 --no-open
+DSH_HOME=/tmp/dsh-pi-core pnpm dsh web --port 43121 --no-open
 ```
 
 Keep that terminal open while using the Web UI; press `Ctrl+C` to stop it. The isolated home prevents the source profile and its plugins from modifying the Desktop application's profile. The source launcher enables Node's ESM internals so Cordis can resolve profile-relative plugin dependencies.
@@ -43,7 +43,7 @@ Keep that terminal open while using the Web UI; press `Ctrl+C` to stop it. The i
 Manage plugins through the isolated profile:
 
 ```sh
-DSH_HOME=/tmp/pi-dsh pnpm dsh plugin --profile web add <package-or-git-spec>
+DSH_HOME=/tmp/dsh-pi-core pnpm dsh plugin --profile web add <package-or-git-spec>
 ```
 
 A package becomes a profile layer when it declares `dsh.bundle` in its manifest. Ordinary library dependencies can be installed but are not activated as profile plugins.

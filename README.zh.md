@@ -27,7 +27,7 @@ git clone https://github.com/Chaneyctq/pi-dsh.git
 cd pi-dsh
 pnpm install
 pnpm run build
-DSH_HOME=/tmp/pi-dsh pnpm dsh web --port 43121 --no-open
+DSH_HOME=/tmp/dsh-pi-core pnpm dsh web --port 43121 --no-open
 ```
 
 打开 <http://127.0.0.1:43121>。`pnpm run build` 会准备 Host、前端和 Client plugin 产物；`pnpm dsh web` 直接提供这些产物，不会重新构建。
@@ -37,7 +37,7 @@ DSH_HOME=/tmp/pi-dsh pnpm dsh web --port 43121 --no-open
 当 DeepSeek Harness Desktop 已在 `43120` 运行时，请使用独立的 `DSH_HOME` 和端口：
 
 ```sh
-DSH_HOME=/tmp/pi-dsh pnpm dsh web --port 43121 --no-open
+DSH_HOME=/tmp/dsh-pi-core pnpm dsh web --port 43121 --no-open
 ```
 
 使用 Web UI 时保持该终端打开；按 `Ctrl+C` 停止服务。隔离的 home 能避免源码 profile 及其插件修改 Desktop 应用的 profile。源码启动器会启用 Node 的 ESM internals，以便 Cordis 解析相对于 profile 的插件依赖。
@@ -47,7 +47,7 @@ DSH_HOME=/tmp/pi-dsh pnpm dsh web --port 43121 --no-open
 通过隔离 profile 管理插件：
 
 ```sh
-DSH_HOME=/tmp/pi-dsh pnpm dsh plugin --profile web add <package-or-git-spec>
+DSH_HOME=/tmp/dsh-pi-core pnpm dsh plugin --profile web add <package-or-git-spec>
 ```
 
 当包在 manifest 中声明 `dsh.bundle` 时，它会成为 profile 层。普通库依赖可以安装，但不会作为 profile 插件激活。
