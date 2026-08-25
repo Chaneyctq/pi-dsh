@@ -1,5 +1,5 @@
 diff --git a/dist/agent-loop.js b/dist/agent-loop.js
-index 5b5da787a637df62dfd944f92a45fc9cb945eac3..4ba8719d436034bbefe412b679e842a00f2e718f 100644
+index 569149f932..97aa46dcfc 100644
 --- a/dist/agent-loop.js
 +++ b/dist/agent-loop.js
 @@ -118,9 +118,16 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
@@ -59,10 +59,10 @@ index 5b5da787a637df62dfd944f92a45fc9cb945eac3..4ba8719d436034bbefe412b679e842a0
          // Agent would stop here. Check for follow-up messages.
          const followUpMessages = (await config.getFollowUpMessages?.()) || [];
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index 38009ade487645493c0738dbce9d53fc74f589c6..3de59e54c9085c99d2d2d8adc464eb153a843e35 100644
+index a2d0ba2866..6ea380719d 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
-@@ -114,6 +114,24 @@ export interface AgentLoopTurnUpdate {
+@@ -119,6 +119,24 @@ export interface AgentLoopTurnUpdate {
  }
  export interface PrepareNextTurnContext extends ShouldStopAfterTurnContext {
  }
@@ -87,7 +87,7 @@ index 38009ade487645493c0738dbce9d53fc74f589c6..3de59e54c9085c99d2d2d8adc464eb15
  export interface AgentLoopConfig extends SimpleStreamOptions {
      model: Model<any>;
      /**
-@@ -214,6 +232,13 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
+@@ -219,6 +237,13 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
       * Contract: must not throw or reject. Return [] when no follow-up messages are available.
       */
      getFollowUpMessages?: () => Promise<AgentMessage[]>;

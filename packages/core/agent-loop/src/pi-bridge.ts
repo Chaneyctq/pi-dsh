@@ -1,4 +1,4 @@
-// FIXME: Pi Agent Core 0.82.1 does not expose the assistant-attempt and external
+// FIXME: Pi Agent Core 0.84.3 does not expose the assistant-attempt and external
 // tool-batch boundaries separately. This bridge targets the narrow patched
 // whole-batch hook while DSH remains authoritative for requests and persistence.
 
@@ -308,7 +308,8 @@ async function dshAssistantStream(initial: PiAssistantAttempt): Promise<Assistan
     if (message.stopReason === 'error' || message.stopReason === 'aborted') {
       stream.push({ type: 'error', reason: message.stopReason, error: message })
     } else {
-      stream.push({ type: 'done', reason: message.stopReason, message })
+      const doneReason = message.stopReason === 'pending' ? 'stop' : message.stopReason
+      stream.push({ type: 'done', reason: doneReason, message })
     }
     return stream
   }
