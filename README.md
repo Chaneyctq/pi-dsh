@@ -48,12 +48,6 @@ DSH_HOME=/tmp/pi-dsh pnpm dsh plugin --profile web add <package-or-git-spec>
 
 A package becomes a profile layer when it declares `dsh.bundle` in its manifest. Ordinary library dependencies can be installed but are not activated as profile plugins.
 
-## Community and support
-
-- Feel free to submit feedback or bug reports through [GitHub Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions).
-- Add the [`dsh-plugin`](https://github.com/topics/dsh-plugin) topic to your plugin repository for discoverability.
-- Join <a href="https://discord.gg/Ycq5dCaS4">DeepSeek Harness Discord community</a>.
-
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
