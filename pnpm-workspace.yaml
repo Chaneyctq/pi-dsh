@@ -51,6 +51,8 @@ minimumReleaseAgeExclude:
   # point of bumping it; waiting out the release age would defeat that.
   - '@earendil-works/pi-ai@0.84.3'
   - '@earendil-works/pi-agent-core@0.84.3'
+  # pi-agent-core and pi-ai 0.84.3 resolve this reviewed telemetry closure.
+  - '@earendil-works/pi-telemetry@0.84.4'
   - node-addon-native-custom-loader@0.1.4
   - node-addon-require-builtin-darwin-arm64@0.1.4
   - node-addon-require-builtin-darwin-x64@0.1.4

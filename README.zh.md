@@ -20,34 +20,48 @@ DeepSeek Harness 目前处于 _开发者预览_ 阶段，正在快速迭代。**
 
 ### 从源码运行
 
-安装 Node.js `^22.19` 或 `>=24` 及 pnpm，然后克隆本仓库：
+安装 Node.js `^22.19` 或 `>=24`，然后确保当前 Node 可执行文件旁的 pnpm 优先于 DeepSeek Harness Desktop 的 pnpm 包装器：
+
+```sh
+export PATH="$(dirname "$(command -v node)"):$PATH"
+pnpm --version
+```
+
+克隆本仓库，并构建 Host、前端和 Client plugin 产物：
 
 ```sh
 git clone https://github.com/Chaneyctq/pi-dsh.git
 cd pi-dsh
 pnpm install
-pnpm run build
-DSH_HOME=/tmp/dsh-pi-core pnpm dsh web --port 43121 --no-open
+pnpm run build:lib:host
+pnpm run build:lib:client
+pnpm run build:web
+export DSH_HOME="$HOME/.dsh-pi"
+pnpm dsh web --port 43121 --no-open
 ```
 
-打开 <http://127.0.0.1:43121>。`pnpm run build` 会准备 Host、前端和 Client plugin 产物；`pnpm dsh web` 直接提供这些产物，不会重新构建。
+打开 <http://127.0.0.1:43121>。`pnpm dsh web` 直接提供已构建的产物，不会重新构建。
 
 ### 与 Desktop DSH 同时运行
 
-当 DeepSeek Harness Desktop 已在 `43120` 运行时，请使用独立的 `DSH_HOME` 和端口：
+当 DeepSeek Harness Desktop 已在 `43120` 运行时，请使用下面的独立持久化 `DSH_HOME` 和端口：
 
 ```sh
-DSH_HOME=/tmp/dsh-pi-core pnpm dsh web --port 43121 --no-open
+export PATH="$(dirname "$(command -v node)"):$PATH"
+export DSH_HOME="$HOME/.dsh-pi"
+pnpm dsh web --port 43121 --no-open
 ```
 
-使用 Web UI 时保持该终端打开；按 `Ctrl+C` 停止服务。隔离的 home 能避免源码 profile 及其插件修改 Desktop 应用的 profile。源码启动器会启用 Node 的 ESM internals，以便 Cordis 解析相对于 profile 的插件依赖。
+隔离的 home 能避免源码 profile 及其插件修改 Desktop 应用的 profile。使用 Web UI 时保持该终端打开；按 `Ctrl+C` 停止服务。源码启动器会启用 Node 的 ESM internals，以便 Cordis 解析相对于 profile 的插件依赖。
 
 ### 安装插件
 
 通过隔离 profile 管理插件：
 
 ```sh
-DSH_HOME=/tmp/dsh-pi-core pnpm dsh plugin --profile web add <package-or-git-spec>
+export PATH="$(dirname "$(command -v node)"):$PATH"
+export DSH_HOME="$HOME/.dsh-pi"
+pnpm dsh plugin --profile web add <package-or-git-spec>
 ```
 
 当包在 manifest 中声明 `dsh.bundle` 时，它会成为 profile 层。普通库依赖可以安装，但不会作为 profile 插件激活。

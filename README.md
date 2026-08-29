@@ -16,34 +16,48 @@ DeepSeek Harness is currently in _developer preview_ and is iterating rapidly. *
 
 ### Run from source
 
-Install Node.js `^22.19` or `>=24` and pnpm, then clone this repository:
+Install Node.js `^22.19` or `>=24`, then ensure the pnpm next to the active Node executable precedes any DeepSeek Harness Desktop shim:
+
+```sh
+export PATH="$(dirname "$(command -v node)"):$PATH"
+pnpm --version
+```
+
+Clone this repository and build the host, frontend, and client-plugin artifacts:
 
 ```sh
 git clone https://github.com/Chaneyctq/pi-dsh.git
 cd pi-dsh
 pnpm install
-pnpm run build
-DSH_HOME=/tmp/dsh-pi-core pnpm dsh web --port 43121 --no-open
+pnpm run build:lib:host
+pnpm run build:lib:client
+pnpm run build:web
+export DSH_HOME="$HOME/.dsh-pi"
+pnpm dsh web --port 43121 --no-open
 ```
 
-Open <http://127.0.0.1:43121>. `pnpm run build` prepares the host, frontend, and client-plugin artifacts; `pnpm dsh web` serves those artifacts without rebuilding.
+Open <http://127.0.0.1:43121>. `pnpm dsh web` serves the built artifacts without rebuilding.
 
 ### Run alongside Desktop DSH
 
-Use a separate `DSH_HOME` and port when DeepSeek Harness Desktop is already running on `43120`:
+Use the separate persistent `DSH_HOME` and port shown below when DeepSeek Harness Desktop is already running on `43120`:
 
 ```sh
-DSH_HOME=/tmp/dsh-pi-core pnpm dsh web --port 43121 --no-open
+export PATH="$(dirname "$(command -v node)"):$PATH"
+export DSH_HOME="$HOME/.dsh-pi"
+pnpm dsh web --port 43121 --no-open
 ```
 
-Keep that terminal open while using the Web UI; press `Ctrl+C` to stop it. The isolated home prevents the source profile and its plugins from modifying the Desktop application's profile. The source launcher enables Node's ESM internals so Cordis can resolve profile-relative plugin dependencies.
+The isolated home prevents the source profile and its plugins from modifying the Desktop application's profile. Keep that terminal open while using the Web UI; press `Ctrl+C` to stop it. The source launcher enables Node's ESM internals so Cordis can resolve profile-relative plugin dependencies.
 
 ### Install plugins
 
 Manage plugins through the isolated profile:
 
 ```sh
-DSH_HOME=/tmp/dsh-pi-core pnpm dsh plugin --profile web add <package-or-git-spec>
+export PATH="$(dirname "$(command -v node)"):$PATH"
+export DSH_HOME="$HOME/.dsh-pi"
+pnpm dsh plugin --profile web add <package-or-git-spec>
 ```
 
 A package becomes a profile layer when it declares `dsh.bundle` in its manifest. Ordinary library dependencies can be installed but are not activated as profile plugins.
