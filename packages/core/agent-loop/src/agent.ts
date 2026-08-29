@@ -50,7 +50,7 @@ type StepEndReason = Extract<TurnEndReason, { kind: 'completed' | 'max-tokens' }
 
 type PreparedStep =
   | { kind: 'reject' }
-  | { kind: 'enter'; messages: UserMessage[]; assembly: PromptAssembly }
+  | { kind: 'enter'; messages: UserMessage[]; startsRequestSeries?: true; assembly: PromptAssembly }
 
 /** Remove adapter-derived values before plugins propose the next request config. */
 function requestProposal(header: EpochHeader): LlmCallConfig {
@@ -78,6 +78,8 @@ export class ReactLoopAgent implements Agent {
 
   /** Whether this loop instance has appended its initial/resume request anchor. */
   private requestHeaderLogged = false
+  /** Surface generation of the preceding built request. */
+  private requestSurfaceGeneration: number | undefined
   private readonly runtimeContext: RuntimeContextProjection
 
   constructor(
@@ -290,7 +292,7 @@ export class ReactLoopAgent implements Agent {
           }
           // max-tokens is sticky: once any step hits the ceiling, later steps
           // that complete normally must not downgrade the turn outcome.
-          const stepEnd = await this.step(decision.assembly)
+          const stepEnd = await this.step(decision.assembly, decision.startsRequestSeries === true)
           // max-tokens stays sticky: a later completed step must not
           // downgrade the turn outcome.
           if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
@@ -337,7 +339,7 @@ export class ReactLoopAgent implements Agent {
   }
 
   /** Run one Pi-controlled DSH step and return its automatic continuation decision. */
-  private async step(assembly: PromptAssembly): Promise<StepEndReason | null> {
+  private async step(assembly: PromptAssembly, startsRequestSeries: boolean): Promise<StepEndReason | null> {
     /* v8 ignore next -- private callers establish the running phase before executing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": step outside running phase`)
     const phase = this.phase
@@ -348,6 +350,7 @@ export class ReactLoopAgent implements Agent {
     let concluded = false
     let needsAutomaticStep = false
     let stickyMaxTokens = false
+    let nextRequestStartsSeries = startsRequestSeries
 
     const startNextStep = async (): Promise<void> => {
       const step = phase.step + 1
@@ -363,6 +366,7 @@ export class ReactLoopAgent implements Agent {
       this.session.append('step/start', { turn, step })
       phase.step = step
       activeStep = step
+      nextRequestStartsSeries = decision.startsRequestSeries === true
       for (const message of decision.messages) {
         this.session.append('user/message', message, { surfaceOp: 'append' })
       }
@@ -371,12 +375,17 @@ export class ReactLoopAgent implements Agent {
 
     const assistant = async (): Promise<PiAssistantAttempt> => {
       while (true) {
+        const surfaceGeneration = this.session.surface.replaceGeneration
+        const requestStartsSeries = nextRequestStartsSeries
+        nextRequestStartsSeries = false
         const { request, preparedCall } = await this.buildRequest(
           turn,
           activeStep,
           preparedAssembly.tools,
           renderPrompt(preparedAssembly),
           this.session.deriveMessages(),
+          requestStartsSeries,
+          surfaceGeneration,
           signal,
         )
         const assembler = new BlockAssembler()
@@ -512,6 +521,8 @@ export class ReactLoopAgent implements Agent {
     tools: GenerateOptions['tools'] & object,
     system: string,
     boundaryMessages: Message[],
+    startsRequestSeries: boolean,
+    surfaceGeneration: number,
     signal: AbortSignal,
   ): Promise<{ request: GenerateOptions; preparedCall?: PreparedLlmCall }> {
     const { session } = this
@@ -521,11 +532,11 @@ export class ReactLoopAgent implements Agent {
     const persistedHeader = session.requestHeader()
     const persistedConfig = persistedHeader?.config
     const route = { provider: this.options.provider ?? '', model: this.options.model ?? '' }
-    const reasoningEffort = persistedConfig?.provider === route.provider
+    const reasoningEffort = this.options.reasoningEffort ?? (persistedConfig?.provider === route.provider
       && persistedConfig.model === route.model
       && persistedHeader?.adapterDefaults?.reasoningEffort !== true
       ? persistedConfig.reasoningEffort
-      : undefined
+      : undefined)
     const maxTokens = this.options.maxTokens
     const seedConfig = deepFreeze(structuredClone(
       this.requestHeaderLogged
@@ -564,12 +575,21 @@ export class ReactLoopAgent implements Agent {
       ...tools.length > 0 ? { tools } : {},
     })
     const baseline = this.session.requestHeader()
+    const startsSeries = startsRequestSeries
+      || this.requestSurfaceGeneration !== surfaceGeneration
     if (!this.requestHeaderLogged) {
       this.session.append('request/header', { header, reason: baseline === undefined ? 'initial' : 'resume' })
       this.requestHeaderLogged = true
     } else if (baseline === undefined || !headerEquals(baseline, header)) {
-      this.session.append('request/header', { header, reason: 'change' })
+      this.session.append('request/header', {
+        header,
+        reason: 'change',
+        ...startsSeries ? { startsSeries: true } : {},
+      })
+    } else if (startsSeries) {
+      this.session.append('request/header', { header, reason: 'series' })
     }
+    this.requestSurfaceGeneration = surfaceGeneration
 
     const contextWindow = preparedCall?.context?.contextWindow
     const requestContext: RequestContext = {

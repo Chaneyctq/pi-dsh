@@ -12,7 +12,7 @@ import type {
   StreamFn,
 } from '@earendil-works/pi-agent-core'
 import {
-  CallId,
+  ToolCallId,
   type ContentBlock,
   type FinishReason,
   type Message,
@@ -332,7 +332,7 @@ export async function runPiControl(
     executeToolBatch: async ({ toolCalls, signal: toolSignal }) => hooks.tools({
       calls: toolCalls.map(call => ({
         type: 'tool-call',
-        id: CallId(call.id),
+        id: ToolCallId(call.id),
         name: call.name,
         arguments: 'rawArguments' in call && typeof call.rawArguments === 'string'
           ? call.rawArguments
